@@ -12,11 +12,17 @@ $(BUILD)/streamk: streamk.cu $(CUSYNC_SRC_FILES)
 $(BUILD)/streamk-eval: $(BUILD)/streamk-eval.cu $(CUSYNC_SRC_FILES)
 	$(NVCC)  $(DEFINES) $(INCLUDES) $(ARCH_FLAGS)  -DNDEBUG $< $(CUSYNC_SRC_FILES) -o $@ -Xptxas -v -lcublas -Xcompiler=-fopenmp -O3 -DEVAL_TILE_SIZES
 
-$(BUILD)/mlp-batchedrow: mlp.cu common.h $(CUSYNC_SRC_FILES)
-	$(NVCC)  $(DEFINES) $(INCLUDES) $(ARCH_FLAGS)  -DNDEBUG $< $(CUSYNC_SRC_FILES) -o $@ -Xptxas -v -lcublas -Xcompiler=-fopenmp -O3 -DBATCHEDROW
+# Experimental policies; tune them with POLICY_PARAMS, e.g. POLICY_PARAMS='-DFIRST_ROWS=2 -DTILE_BATCH=4'
+POLICY_PARAMS=
 
-$(BUILD)/mlp-tilebatchsync: mlp.cu common.h $(CUSYNC_SRC_FILES)
-	$(NVCC)  $(DEFINES) $(INCLUDES) $(ARCH_FLAGS)  -DNDEBUG $< $(CUSYNC_SRC_FILES) -o $@ -Xptxas -v -lcublas -Xcompiler=-fopenmp -O3 -DTILEBATCH
+$(BUILD)/mlp-gpt3-batchedrowsync: mlp.cu common.h $(CUSYNC_SRC_FILES)
+	$(NVCC)  $(DEFINES) $(INCLUDES) $(ARCH_FLAGS)  -DNDEBUG $< $(CUSYNC_SRC_FILES) -o $@ -Xptxas -v -lcublas -Xcompiler=-fopenmp -O3 -DBATCHEDROWSYNC -DMLP_GPT3 $(POLICY_PARAMS)
+
+$(BUILD)/mlp-gpt3-batchedrowsync2: mlp.cu common.h $(CUSYNC_SRC_FILES)
+	$(NVCC)  $(DEFINES) $(INCLUDES) $(ARCH_FLAGS)  -DNDEBUG $< $(CUSYNC_SRC_FILES) -o $@ -Xptxas -v -lcublas -Xcompiler=-fopenmp -O3 -DBATCHEDROWSYNC2 -DMLP_GPT3 $(POLICY_PARAMS)
+
+$(BUILD)/mlp-gpt3-tilefirstrowsync: mlp.cu common.h $(CUSYNC_SRC_FILES)
+	$(NVCC)  $(DEFINES) $(INCLUDES) $(ARCH_FLAGS)  -DNDEBUG $< $(CUSYNC_SRC_FILES) -o $@ -Xptxas -v -lcublas -Xcompiler=-fopenmp -O3 -DTILEFIRSTROWSYNC -DMLP_GPT3 $(POLICY_PARAMS)
 
 $(BUILD)/mlp-gpt3-rowsync: mlp.cu common.h $(CUSYNC_SRC_FILES)
 	$(NVCC)  $(DEFINES) $(INCLUDES) $(ARCH_FLAGS)  -DNDEBUG $< $(CUSYNC_SRC_FILES) -o $@ -Xptxas -v -lcublas -Xcompiler=-fopenmp -O3 -DROWSYNC -DMLP_GPT3

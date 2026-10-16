@@ -94,7 +94,12 @@ namespace cusync {
 
       if (shared_storage != nullptr) {
         __syncthreads();
-        return *shared_storage;
+        dim3 tile = *shared_storage;
+        // Kernels keep shared_storage in a union with their main loop buffers.
+        // Wait until every thread has read the tile before any thread can
+        // go on to overwrite it.
+        __syncthreads();
+        return tile;
       }
       return blockIdx;
     } else {

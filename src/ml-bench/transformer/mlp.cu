@@ -15,6 +15,22 @@
 #define REORDER_TILE_LOADS
 #endif
 
+//TileFirstAndRowSync waits before each K chunk, which needs reordered tile loads
+#if defined(TILEFIRSTROWSYNC)
+#define REORDER_TILE_LOADS
+#endif
+
+//Parameters of the experimental policies, overridable with -D
+#ifndef BATCH_ROWS
+#define BATCH_ROWS 2
+#endif
+#ifndef FIRST_ROWS
+#define FIRST_ROWS 1
+#endif
+#ifndef TILE_BATCH
+#define TILE_BATCH 8
+#endif
+
 // #define AVOID_CUSTOM_ORDER
 // #define AVOID_WAIT_KERNEL
 
@@ -112,7 +128,19 @@ struct StridedSync {
   #endif
   using ProdCuStage   = CuStage<TransposeXYOrder, NoSync, Sync,   Opts>;
   using ConsCuStage   = CuStage<TransposeXYOrder, Sync,   NoSync, Opts>;
-
+#elif defined(BATCHEDROWSYNC) || defined(BATCHEDROWSYNC2) || defined(TILEFIRSTROWSYNC)
+  #if defined(MLP_LLAMA)
+  #error "The experimental policies support only the GPT-3 MLP"
+  #endif
+  #if defined(BATCHEDROWSYNC)
+  using Sync = BatchedRowSync<ShapeThreadBlock1::kM, BATCH_ROWS>;
+  #elif defined(BATCHEDROWSYNC2)
+  using Sync = BatchedRowSync2<ShapeThreadBlock1::kM, FIRST_ROWS>;
+  #else
+  using Sync = TileFirstAndRowSync<ShapeThreadBlock1::kM, ShapeThreadBlock1::kN, FIRST_ROWS, TILE_BATCH>;
+  #endif
+  using ProdCuStage   = CuStage<TransposeXYOrder, NoSync, Sync,   Opts>;
+  using ConsCuStage   = CuStage<TransposeXYOrder, Sync,   NoSync, Opts>;
 #else
   #error "Unknown Synchronization"
 #endif
@@ -1032,14 +1060,8 @@ int run(int argc, char* argv[]) {
 #if defined(ROWSYNC)
   using Sync = RowSync<ShapeThreadBlock1::kM>;
   Sync sync(gridDim1.n());
-#elif defined(TILEBATCH)
-  using Sync = TileSync<2>;
+#elif defined(TILESYNC) || defined(BATCHEDROWSYNC) || defined(BATCHEDROWSYNC2) || defined(TILEFIRSTROWSYNC)
   Sync sync;
-#elif defined(TILESYNC)
-  Sync sync;
-#elif defined(BATCHEDROW)
-  using Sync = BatchedRowSync;
-  BatchedRowSync sync(gridDim1.n(), 1);
 #else
   #error "Unknown Policy"
 #endif

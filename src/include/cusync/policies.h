@@ -209,138 +209,155 @@ struct Conv2DTileSync {
 #endif
 };
 
+/*
+ * Experimental row-based policies. These follow the same tile convention as
+ * RowSync and TileSync: tile.x is the row offset in elements and tile.y is the
+ * column offset in elements (the K offset for a consumer). grid is the producer
+ * grid with the horizontal swizzle, so grid.x counts column tiles and grid.y
+ * counts row tiles. Wait values are computed from grid, so each producer tile
+ * must post exactly once (post value 1). Several producer tiles share one
+ * semaphore, so the producer must not use Optimizations::NoAtomicAdd.
+ */
+
+/*
+ * BatchedRowSync assigns one semaphore to every BatchRows consecutive rows.
+ * A consumer tile waits until all producer tiles of its batch of rows are
+ * computed. Like RowSync, a consumer waits once in the prologue, so it needs a
+ * build without REORDER_TILE_LOADS.
+ */
+template<uint32_t TileM, uint32_t BatchRows>
+struct BatchedRowSync {
+  CUSYNC_DEVICE_HOST
+  BatchedRowSync() {}
+
+#if (defined(__CUDACC__) || defined(__NVCC__))
+  CUSYNC_DEVICE
+  uint32_t waitValue(const dim3& tile, const dim3& grid) {
+    uint32_t firstRow = (tile.x/TileM/BatchRows) * BatchRows;
+    return grid.x * min(BatchRows, grid.y - firstRow);
+  }
+
+  CUSYNC_DEVICE
+  uint32_t tileIndex(const dim3& tile, const dim3& grid) {
+    return tile.x/TileM/BatchRows;
+  }
+
+  CUSYNC_DEVICE
+  bool isSync(const dim3& tile, const dim3& grid) {
+    return tile.z == 1;
+  }
+
+  CUSYNC_DEVICE
+  uint32_t postValue(const dim3& tile, const dim3& grid) {
+    return 1;
+  }
+#endif
+};
+
+/*
+ * BatchedRowSync2 gives each of the first FirstRows rows its own semaphore, as
+ * RowSync does, and makes all remaining rows share a single semaphore. The
+ * first rows can start early while the rest pay for only one semaphore. Needs a
+ * build without REORDER_TILE_LOADS.
+ */
+template<uint32_t TileM, uint32_t FirstRows>
+struct BatchedRowSync2 {
+  CUSYNC_DEVICE_HOST
+  BatchedRowSync2() {}
+
+#if (defined(__CUDACC__) || defined(__NVCC__))
+  CUSYNC_DEVICE
+  bool canBatch(const dim3& tile) {
+    return tile.x/TileM >= FirstRows;
+  }
+
+  CUSYNC_DEVICE
+  uint32_t waitValue(const dim3& tile, const dim3& grid) {
+    if (canBatch(tile))
+      return grid.x * (grid.y - FirstRows);
+    return grid.x;
+  }
+
+  CUSYNC_DEVICE
+  uint32_t tileIndex(const dim3& tile, const dim3& grid) {
+    if (canBatch(tile))
+      return FirstRows;
+    return tile.x/TileM;
+  }
+
+  CUSYNC_DEVICE
+  bool isSync(const dim3& tile, const dim3& grid) {
+    return tile.z == 1;
+  }
+
+  CUSYNC_DEVICE
+  uint32_t postValue(const dim3& tile, const dim3& grid) {
+    return 1;
+  }
+#endif
+};
+
+/*
+ * TileFirstAndRowSync synchronizes the first FirstRows rows at tile
+ * granularity, with TileBatch consecutive column tiles sharing a semaphore,
+ * and every other row with one semaphore per row. The first rows start as soon
+ * as their first tiles are ready, and later rows, which start later anyway,
+ * wait less often. A consumer tile waits before each K chunk, so it needs a
+ * build with REORDER_TILE_LOADS.
+ */
+template<uint32_t TileM, uint32_t TileN, uint32_t FirstRows, uint32_t TileBatch>
+struct TileFirstAndRowSync {
+  CUSYNC_DEVICE_HOST
+  TileFirstAndRowSync() {}
+
+#if (defined(__CUDACC__) || defined(__NVCC__))
+  CUSYNC_DEVICE
+  bool isTileSync(const dim3& tile) {
+    return tile.x/TileM < FirstRows;
+  }
+
+  CUSYNC_DEVICE
+  uint32_t batchesPerRow(const dim3& grid) {
+    return (grid.x + TileBatch - 1)/TileBatch;
+  }
+
+  CUSYNC_DEVICE
+  uint32_t waitValue(const dim3& tile, const dim3& grid) {
+    if (isTileSync(tile)) {
+      uint32_t firstCol = (tile.y/TileN/TileBatch) * TileBatch;
+      return min(TileBatch, grid.x - firstCol);
+    }
+    return grid.x;
+  }
+
+  CUSYNC_DEVICE
+  uint32_t tileIndex(const dim3& tile, const dim3& grid) {
+    uint32_t row = tile.x/TileM;
+    if (isTileSync(tile))
+      return row * batchesPerRow(grid) + tile.y/TileN/TileBatch;
+    return FirstRows * batchesPerRow(grid) + (row - FirstRows);
+  }
+
+  /*
+   * Waits at the start of every producer tile. For a row-synchronized tile,
+   * only the first wait blocks; later ones find the row already complete.
+   */
+  CUSYNC_DEVICE
+  bool isSync(const dim3& tile, const dim3& grid) {
+    return tile.y%TileN == 0;
+  }
+
+  CUSYNC_DEVICE
+  uint32_t postValue(const dim3& tile, const dim3& grid) {
+    return 1;
+  }
+#endif
+};
+
 #if 0
 /*
  * Other experimental sync policies
  */
-#define BatchedRows 2
-
-struct BatchedRowSync {
-  uint32_t waitValue_;
-  uint32_t postValue_;
-  __device__ __host__ BatchedRowSync()  : waitValue_(0), postValue_(0) {}
-  __device__ __host__ BatchedRowSync(uint32_t waitValue) : waitValue_(waitValue), postValue_(1) {}
-  __device__ __host__ BatchedRowSync(uint32_t waitValue, uint32_t postValue) : 
-    waitValue_(waitValue), postValue_(postValue) {}
-  
-  __device__ bool canBatch(const dim3& tile) {
-    return true;
-  }
-  
-  __device__ uint32_t waitValue(const dim3& tile, const dim3& grid) {
-    return waitValue_ * BatchedRows;
-  }
-
-  __device__ uint32_t tileIndex(const dim3& tile, const dim3& grid) {
-    return tile.x/BatchedRows;
-  }
-
-  __device__ bool isSync(const dim3& tile) {
-    return tile.y == 0;
-  }
-
-  __device__ uint32_t postValue(const dim3& tile, const dim3& grid) {
-    return postValue_;
-  }
-};
-
-struct BatchedRowSync2 {
-  uint32_t waitValue_;
-  uint32_t postValue_;
-  __device__ __host__ BatchedRowSync2()  : waitValue_(0), postValue_(0) {}
-  __device__ __host__ BatchedRowSync2(uint32_t waitValue) : waitValue_(waitValue), postValue_(1) {}
-  __device__ __host__ BatchedRowSync2(uint32_t waitValue, uint32_t postValue) : 
-    waitValue_(waitValue), postValue_(postValue) {}
-  
-  __device__ bool canBatch(const dim3& tile) {
-    if (tile.x >= BatchedRows)
-      return true;
-    return false;
-  }
-  
-  __device__ uint32_t waitValue(const dim3& tile, const dim3& grid) {
-    if (canBatch(tile))
-      return waitValue_ * (grid.x - BatchedRows);
-    return waitValue_;
-  }
-
-  __device__ uint32_t tileIndex(const dim3& tile, const dim3& grid) {
-    if (canBatch(tile)) {
-      return BatchedRows;
-    }
-    return tile.x;
-  }
-
-  __device__ bool isSync(const dim3& tile) {
-    return tile.y == 0;
-  }
-
-  __device__ uint32_t postValue(const dim3& tile, const dim3& grid) {
-    return postValue_;
-  }
-};
-
-struct TileFirstAndRowSync {
-  uint32_t waitTileValue_;
-  uint32_t postTileValue_;
-  uint32_t waitRowValue_;
-  uint32_t postRowValue_;
-  
-  __device__ __host__ TileFirstAndRowSync() {}
-  __device__ __host__ TileFirstAndRowSync(uint32_t waitTileValue, uint32_t postTileValue, 
-                                          uint32_t waitRowValue) : 
-    waitTileValue_(waitTileValue), postTileValue_(postTileValue), waitRowValue_(waitRowValue), postRowValue_(1) {}
-  // __device__ __host__ TileFirstAndRowSync(uint32_t waitValue, uint32_t postValue) : 
-  //   waitValue_(waitValue), postValue_(postValue) {}
-  
-  __device__ int tileBatch(const dim3& tile) {
-    if (isTileSync(tile))
-      return 8;
-    return 1;
-  }
-
-  __device__ bool isTileSync(const dim3& tile) {
-    if (tile.x < 1) {
-      return true;
-    }
-    return false;
-  }
-
-  __device__ bool isRowSync(const dim3& tile) {
-    return !isTileSync(tile);
-  }
-
-  __device__ uint32_t waitValue(const dim3& tile, const dim3& grid) {
-    if (isTileSync(tile)) {
-      return waitTileValue_ * tileBatch(tile);
-    }
-
-    return waitRowValue_;
-  }
-
-  __device__ uint32_t tileIndex(const dim3& tile, const dim3& grid) {
-    if (isTileSync(tile)) {
-      return (tile.x * 48 + tile.y)/tileBatch(tile);
-    } 
-    return 1 * 48 + tile.x;
-  }
-
-  __device__ bool isSync(const dim3& tile, const dim3& grid) {
-    if (isTileSync(tile))
-      return true;
-    else
-      return tile.y == 0;
-  }
-
-  __device__ uint32_t postValue(const dim3& tile, const dim3& grid) {
-    if (isTileSync(tile)) {
-      return postTileValue_;
-    }
-
-    return postRowValue_;
-  }
-};
-
 struct FirstTileSync {
   uint32_t waitValue_;
   uint32_t postValue_;
