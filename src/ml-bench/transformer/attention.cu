@@ -135,7 +135,13 @@ using LayoutOutput = cutlass::layout::RowMajor;
 //Use FP-16 Tensor Cores
 using MMAOp = cutlass::arch::OpClassTensorOp;
 
+#if defined(CUSYNC_VOLTA)
+using ShapeMMAOp = cutlass::gemm::GemmShape<8, 8, 4>;  
 using SmArch = cutlass::arch::Sm70;
+#else
+using ShapeMMAOp = cutlass::gemm::GemmShape<16, 8, 16>;  
+using SmArch = cutlass::arch::Sm80;
+#endif
 
 //Second GeMM in MLP performs no extra fused computations 
 using EpilogueOp = cutlass::epilogue::thread::LinearCombination<
