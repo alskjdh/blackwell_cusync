@@ -57,7 +57,21 @@ using SfT         = ElementIn::ScaleFactorType;                     // float_ue4
 using Bf16        = cutlass::bfloat16_t;
 using ArchTag     = cutlass::arch::Sm120;
 using OpClass     = cutlass::arch::OpClassBlockScaledTensorOp;
-using TileShape   = Shape<_128,_128,_128>;
+// Tile and schedule are compile-time knobs for tuning:
+//   -DMLP_TILE_N=<64|128|256> -DMLP_TILE_K=<128|256> -DMLP_COOPERATIVE=<0|1>
+#ifndef MLP_TILE_N
+#define MLP_TILE_N 128
+#endif
+#ifndef MLP_TILE_K
+#define MLP_TILE_K 128
+#endif
+#ifndef MLP_COOPERATIVE
+#define MLP_COOPERATIVE 0
+#endif
+using TileShape   = Shape<_128, Int<MLP_TILE_N>, Int<MLP_TILE_K>>;
+using MainSchedule = cute::conditional_t<MLP_COOPERATIVE,
+                                         cutlass::gemm::KernelTmaWarpSpecializedCooperative,
+                                         cutlass::gemm::KernelTmaWarpSpecializedPingpong>;
 using ClusterShape= Shape<_1,_1,_1>;                                // GeForce/GB10: no multicast
 constexpr int SFVec      = 16;
 constexpr int AlignIn    = 32;                                      // 32 x 4 bit = 16 bytes
@@ -92,7 +106,7 @@ using CollectiveMainloop = typename cutlass::gemm::collective::CollectiveBuilder
     ElementIn, cutlass::layout::ColumnMajor, AlignIn,
     float, TileShape, ClusterShape,
     cutlass::gemm::collective::StageCountAutoCarveout<static_cast<int>(sizeof(typename CollectiveEpilogue::SharedStorage))>,
-    cutlass::gemm::KernelTmaWarpSpecializedPingpong>::CollectiveOp;
+    MainSchedule>::CollectiveOp;
 
 using GemmKernel = cutlass::gemm::kernel::GemmUniversal<Shape<int,int,int,int>, CollectiveMainloop, CollectiveEpilogue, void>;
 using Gemm       = cutlass::gemm::device::GemmUniversalAdapter<GemmKernel>;
@@ -121,7 +135,7 @@ using CollectiveMainloop = typename cutlass::gemm::collective::CollectiveBuilder
     ElementIn, cutlass::layout::ColumnMajor, AlignIn,
     float, TileShape, ClusterShape,
     cutlass::gemm::collective::StageCountAutoCarveout<static_cast<int>(sizeof(typename CollectiveEpilogue::SharedStorage))>,
-    cutlass::gemm::KernelTmaWarpSpecializedPingpong>::CollectiveOp;
+    MainSchedule>::CollectiveOp;
 
 using GemmKernel = cutlass::gemm::kernel::GemmUniversal<Shape<int,int,int,int>, CollectiveMainloop, CollectiveEpilogue, void>;
 using Gemm       = cutlass::gemm::device::GemmUniversalAdapter<GemmKernel>;
@@ -425,12 +439,14 @@ int run(Options const& o) {
   double tf = time_ms(forward);
   double flop = 2.0 * double(M) * H * F;   // per GEMM
 
+  std::cout << "Config: tile 128x" << MLP_TILE_N << "x" << MLP_TILE_K
+            << (MLP_COOPERATIVE ? " cooperative" : " pingpong") << "\n";
   std::cout << "Problem: M=" << M << " H=" << H << " F=" << F << " norm=" << o.norm << "\n"
             << "  GEMM 1 (NVFP4 -> GELU -> NVFP4): " << t1 * 1e3 << " us, " << flop / (t1 * 1e9) << " TFLOP/s\n"
             << "  GEMM 2 (NVFP4 -> BF16)        : " << t2 * 1e3 << " us, " << flop / (t2 * 1e9) << " TFLOP/s\n"
             << "  Forward (both, one stream)     : " << tf * 1e3 << " us, " << 2 * flop / (tf * 1e9) << " TFLOP/s\n"
-            << "CSV,m,h,f,gemm1_us,gemm2_us,forward_us\n"
-            << "CSV," << M << "," << H << "," << F << "," << t1 * 1e3 << "," << t2 * 1e3 << "," << tf * 1e3 << "\n";
+            << "CSV,tile_n,tile_k,coop,m,h,f,gemm1_us,gemm2_us,forward_us\n"
+            << "CSV," << MLP_TILE_N << "," << MLP_TILE_K << "," << MLP_COOPERATIVE << "," << M << "," << H << "," << F << "," << t1 * 1e3 << "," << t2 * 1e3 << "," << tf * 1e3 << "\n";
 
   CUDA_CHECK(cudaEventDestroy(start));
   CUDA_CHECK(cudaEventDestroy(stop));

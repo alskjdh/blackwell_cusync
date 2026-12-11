@@ -47,6 +47,6 @@ for m in 128 256 512 1024 2048 4096; do
   done
 done
 kill $smi
-sed -i '1i CSV,m,h,f,gemm1_us,gemm2_us,forward_us,rep' "$OUT/sweep.csv"
+sed -i '1i CSV,tile_n,tile_k,coop,m,h,f,gemm1_us,gemm2_us,forward_us,rep' "$OUT/sweep.csv"
 echo "Results in $OUT"
 cat "$OUT/sweep.csv"
