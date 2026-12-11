@@ -145,15 +145,12 @@ constexpr int NumStages   = 3;                                        // Number 
 #define XSTR(x) STR(x)
 #define STR(x) #x
 
-#if __CUDA_ARCH_LIST__ == 700
+#if defined(CUSYNC_VOLTA) == 700
 using ShapeMMAOp = cutlass::gemm::GemmShape<8, 8, 4>;  
 using SmArch = cutlass::arch::Sm70;
-#elif __CUDA_ARCH_LIST__ == 800
+#else 
 using ShapeMMAOp = cutlass::gemm::GemmShape<16, 8, 16>;  
 using SmArch = cutlass::arch::Sm80;
-#else
-#pragma message "Invalid CUDA ARCH" XSTR(__CUDA_ARCH__)
-#error "Invalid CUDA ARCH"
 #endif
 
 

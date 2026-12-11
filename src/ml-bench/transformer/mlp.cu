@@ -66,8 +66,16 @@ using ShapeWarp1 = cutlass::gemm::GemmShape<64, 64, 32>;
 using ShapeThreadBlock2 = cutlass::gemm::GemmShape<256, 128, 32>;
 using ShapeWarp2 = cutlass::gemm::GemmShape<64, 64, 32>;
 
-const int NumStages1 = 5;
-const int NumStages2 = 5;
+// optionA: keep the tile, fewer stages (just fit in the 99KB per block limit)
+const int NumStages1 = 4;
+const int NumStages2 = 4;
+
+// // option B: smaller tile(128 * 128 * 3, 3 stages = 48KB)
+// using ShapeThreadBlock1 = cutlass::gemm::GemmShape<128, 128, 32>;
+// using ShapeThreadBlock2 = cutlass::gemm::GemmShape<128, 128, 32>;
+// const int NumStages1 = 3;
+// const int NumStages2 = 3;
+
 #else
 //<eval tiles>
 using ShapeMMAThreadBlock = cutlass::gemm::GemmShape<32, 256, 32>;  
@@ -78,15 +86,12 @@ using ShapeMMAWarp = cutlass::gemm::GemmShape<32, 64, 32>;
 #define XSTR(x) STR(x)
 #define STR(x) #x
 
-#if __CUDA_ARCH_LIST__ == 700
+#if defined(CUSYNC_VOLTA)
 using ShapeMMAOp = cutlass::gemm::GemmShape<8, 8, 4>;  
 using SmArch = cutlass::arch::Sm70;
-#elif __CUDA_ARCH_LIST__ == 800
+#else
 using ShapeMMAOp = cutlass::gemm::GemmShape<16, 8, 16>;  
 using SmArch = cutlass::arch::Sm80;
-#else
-#pragma message "Invalid CUDA ARCH" XSTR(__CUDA_ARCH__)
-#error "Invalid CUDA ARCH"
 #endif
 
 template<typename TileOrder, uint GridN, uint TileM, uint TileN, uint stride>
